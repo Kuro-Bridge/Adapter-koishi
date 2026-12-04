@@ -10,12 +10,16 @@
 ## 工作流与门禁
 
 ```bash
-bun run check        # 门禁：biome check + 类型检查（提交前必跑）
+bun run check        # 门禁：biome check + 类型检查（提交前必跑，已含 lint 与 typecheck）
 bun run fix          # biome 自动修复 + 类型检查
-bun run build        # tsdown 构建，产物 lib/index.cjs（Koishi loader 用 require 加载 CJS）
+bun run build        # tsdown 构建（人类使用，含产物清单）
+bun run build:quiet  # tsdown --logLevel error（AI/门禁使用，仅报错）
+bun run test         # vitest run（默认 --reporter=agent --silent=passed-only，低噪音）
 bun run typecheck    # 仅类型检查
-bun run gate         # 全量门禁：check + test + build（CI 与发布链同构入口）
+bun run gate         # 全量门禁：check + test + build:quiet（CI 与发布链同构入口）
 ```
+
+- **AI 上下文节流指引**：日常改动优先单文件精确验证（如 `bunx vitest run src/__tests__/adapter.test.ts`），构建走 `bun run build:quiet`；`bun run check` / `bun run gate` 已含 lint、typecheck 与静默构建，勿重复调用 `bun run lint`、`bun run typecheck` 或裸 `bun run build`。
 
 - 门禁全绿才提交；逐功能小步提交。
 - 新增 locales yml 时参考兄弟项目做法（Bun 运行时原生支持 yml 导入）。

@@ -36,14 +36,15 @@
   ],
   "scripts": {
     "build": "tsdown",
+    "build:quiet": "tsdown --logLevel error",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --reporter=agent --silent=passed-only",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "check": "biome check . && tsc --noEmit",
     "fix": "biome check --write . && tsc --noEmit",
     "changeset": "changeset",
-    "gate": "bun run check && bun run test && bun run build",
+    "gate": "bun run check && bun run test && bun run build:quiet",
     "verify:release": "bun scripts/verify-release.ts",
     "release": "changeset version && bun run gate && bun run verify:release"
   },
