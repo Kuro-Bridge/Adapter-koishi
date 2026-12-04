@@ -1,8 +1,8 @@
 /**
  * 翻译层纯函数——平台渲染唯一归属。
  *
- * 入站（平台→MC）：Koishi 元素树降级为单行文本（无法表达的类型静默跳过，
- * 空白返回 null = 不发——协议要求 content 非空）。
+ * 入站（平台→MC）：Koishi 元素树降级为纯文本（无法表达的类型静默跳过，
+ * br 转换行、p 递归子树不额外换行，空白返回 null = 不发——协议要求 content 非空）。
  * 出站（MC→平台）：四模板占位符渲染（{player}/{content}/{message}，缺省变量代空串、
  * 未知占位符原样保留）+ § 色码剥离（配置开关）+ 长度截断（UTF-16 码元）。
  *
@@ -139,20 +139,36 @@ export function stripColorCodes(text: string): string {
     return text.replaceAll(COLOR_CODE_PATTERN, "");
 }
 
-/** 超长截断（按 UTF-16 码元计，超限部分丢弃并追加省略标记）。 */
+/** 模板变量单次替换正则（避免变量值中包含占位符时被二次替换）。 */
+const TEMPLATE_VAR_PATTERN = /\{(player|content|message)\}/g;
+
+/** 超长截断（含省略标记总长不超过 maxLength；避免劈断 UTF-16 代理对）。 */
 export function truncateText(text: string, maxLength: number): string {
+    if (maxLength <= 0) {
+        return "";
+    }
     if (text.length <= maxLength) {
         return text;
     }
-    return `${text.slice(0, maxLength)}${TRUNCATE_SUFFIX}`;
+    if (maxLength <= TRUNCATE_SUFFIX.length) {
+        return TRUNCATE_SUFFIX.slice(0, maxLength);
+    }
+    let end = maxLength - TRUNCATE_SUFFIX.length;
+    const lastCode = text.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        end -= 1;
+    }
+    return `${text.slice(0, end)}${TRUNCATE_SUFFIX}`;
 }
 
-/** 渲染模板：替换 {player}/{content}/{message}（缺省变量代空串，未知占位符原样保留）。 */
+/** 渲染模板：单次正则替换 {player}/{content}/{message}（缺省变量代空串，未知占位符原样保留）。 */
 export function renderTemplate(template: string, vars: TemplateVars): string {
-    return template
-        .replaceAll("{player}", vars.player)
-        .replaceAll("{content}", vars.content ?? "")
-        .replaceAll("{message}", vars.message ?? "");
+    const table: Record<string, string> = {
+        player: vars.player,
+        content: vars.content ?? "",
+        message: vars.message ?? "",
+    };
+    return template.replaceAll(TEMPLATE_VAR_PATTERN, (_match, key: string) => table[key] ?? "");
 }
 
 /** 出站统一后处理：色码剥离（开关）→ 截断。 */

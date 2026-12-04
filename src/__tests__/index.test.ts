@@ -16,6 +16,7 @@ vi.mock("koishi", () => {
             required: (): unknown => node,
             description: (): unknown => node,
             role: (): unknown => node,
+            min: (): unknown => node,
             default: (): unknown => node,
         };
         return node;
@@ -60,7 +61,7 @@ function makeCtxStub(): {
     const stub = {
         logger: () => makeLogger(),
         // 在线 bot 平台面（广播路由按 platform:channel 拼目标）+ 数据库在场
-        bots: [{ platform: "mock", selfId: "514" }],
+        bots: [{ platform: "mock", selfId: "514", status: 1 }],
         database: {},
         broadcast: (channels: readonly string[], content: string) => {
             broadcasts.push({ channels: [...channels], content });
@@ -285,5 +286,56 @@ describe("Koishi 装配", () => {
         const chat = s.frames.find((f) => f.header.type === "chat");
         expect(chat?.body).toMatchObject({ sender: "10086" });
         emit("dispose", undefined);
+    });
+
+    it("过滤离线/未就绪 bot，且缺少 ctx.database 时只 warn 一次", async () => {
+        const s = await server();
+        const stubCtx = makeCtxStub();
+        const rawStub = stubCtx.ctx as unknown as {
+            bots: { platform: string; selfId: string; status: number }[];
+            database: unknown;
+        };
+        // 一个离线 bot（status=0）和一个在线 bot（status=1），且无 database
+        rawStub.bots = [
+            { platform: "offline_plat", selfId: "1", status: 0 },
+            { platform: "online_plat", selfId: "2", status: 1 },
+        ];
+        rawStub.database = undefined;
+
+        s.frames.length = 0;
+        s.onClientFrame = (frame, conn) => {
+            if (frame.header.type === "hello" && frame.header.id !== undefined) {
+                s.send(conn, {
+                    type: "hello_ack",
+                    id: frame.header.id,
+                    body: {
+                        ok: true,
+                        serverId: "fake",
+                        version: "1.0.0",
+                        protocolVersion: "0.4.0",
+                        channelBindings: ["967493177"],
+                    },
+                });
+            }
+        };
+        apply(stubCtx.ctx, makeConfig(`ws://127.0.0.1:${s.port}`));
+        const conn = await s.nextConnection();
+        await waitFor(() => stubCtx.logs.find((l) => l.msg.includes("绑定快照已更新")) ?? null);
+
+        // 连发两条游戏事件：缺 database 的 warn 只输出一次
+        s.send(conn, { type: "join", body: { channel: "967493177", playerName: "A" } });
+        s.send(conn, { type: "leave", body: { channel: "967493177", playerName: "A" } });
+        await waitFor(() =>
+            stubCtx.logs.filter((l) => l.msg.includes("无数据库服务")).length > 0 ? true : null,
+        );
+        await new Promise((r) => setTimeout(r, 40));
+        expect(stubCtx.logs.filter((l) => l.msg.includes("无数据库服务"))).toHaveLength(1);
+
+        // 补上 database，验证只广播给在线 bot（online_plat），跳过离线 bot
+        rawStub.database = {};
+        s.send(conn, { type: "join", body: { channel: "967493177", playerName: "B" } });
+        await waitFor(() => (stubCtx.broadcasts.length > 0 ? stubCtx.broadcasts[0] : null));
+        expect(stubCtx.broadcasts[0]?.channels).toEqual(["online_plat:967493177"]);
+        stubCtx.emit("dispose", undefined);
     });
 });

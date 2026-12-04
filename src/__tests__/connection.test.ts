@@ -371,4 +371,45 @@ describe("重连与停止", () => {
         await new Promise((r) => setTimeout(r, 80));
         expect(s.handshakes.length).toBe(handshakesBefore);
     });
+
+    it("非法 URL 同步抛错被捕获并触发 onEnded(permanent)", () => {
+        const { conn, ended } = makeConnection("not-a-valid-ws-url");
+        expect(() => conn.start()).not.toThrow();
+        expect(ended).toHaveLength(1);
+        expect(ended[0]?.permanent).toBe(true);
+        expect(ended[0]?.detail).toContain("invalid url");
+        conn.stop();
+    });
+
+    it("pong 心跳超时检测半开连接并触发重连", async () => {
+        const s = await server();
+        s.frames.length = 0;
+        autoAck(s, []);
+        const { conn, established } = makeConnection(`ws://127.0.0.1:${s.port}`, {
+            pingIntervalMs: 20,
+            pongTimeoutMs: 50,
+        });
+        conn.start();
+        await s.nextConnection();
+        await waitFor(() => (established.length === 1 ? true : null));
+        // 服务端不回 pong，触发半开连接判定并重连
+        await s.nextConnection();
+        await waitFor(() => (established.length >= 2 ? true : null));
+        conn.stop();
+    });
+
+    it("二进制帧与 established 前的非 hello_ack 业务帧均被拦截忽略", async () => {
+        const s = await server();
+        s.frames.length = 0;
+        s.onClientFrame = () => undefined; // 停在 establishing，不回 hello_ack
+        const { conn, frames } = makeConnection(`ws://127.0.0.1:${s.port}`);
+        conn.start();
+        const conn0 = await s.nextConnection();
+        // 握手完成前发送业务帧 + 二进制帧
+        s.send(conn0, { type: "join", body: { channel: "1", playerName: "Early" } });
+        conn0.send(Buffer.from([0x01, 0x02, 0x03]));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(frames).toHaveLength(0);
+        conn.stop();
+    });
 });

@@ -21,9 +21,6 @@
   ],
   "license": "MIT",
   "type": "module",
-  "workspaces": [
-    "."
-  ],
   "publishConfig": {
     "access": "public"
   },

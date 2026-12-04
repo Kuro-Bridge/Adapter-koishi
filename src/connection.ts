@@ -14,7 +14,7 @@
  * - 用户 stop() 静默（清定时器关连接，不触发 onEnded、不再重连）。
  */
 import { randomUUID } from "node:crypto";
-import { WebSocket } from "ws";
+import { type RawData, WebSocket } from "ws";
 import {
     type BindingsUpdatedBody,
     bindingsUpdatedFrame,
@@ -84,6 +84,8 @@ export interface KurobridgeConnectionOptions {
     hello: KurobridgeHello;
     /** 应用层心跳间隔毫秒（须显著小于服务端 30s 空闲阈值；0 = 关闭）。 */
     pingIntervalMs: number;
+    /** 心跳 pong 超时毫秒（缺省 max(pingIntervalMs * 2, 5000)）。 */
+    pongTimeoutMs?: number;
     /** 建立（hello → ack）超时毫秒。 */
     helloTimeoutMs: number;
     /** 重连退避基数毫秒（指数 2^attempt）。 */
@@ -96,6 +98,8 @@ export interface KurobridgeConnectionOptions {
     onEstablished: (ack: HelloAckOkBody) => void;
     /** 服务端业务帧（hello_ack 内部消费不回调；pong 透传由消费方忽略）。 */
     onFrame: (msg: ServerEventMessage) => void;
+    /** 已建立连接断开（含重连前断线；用于上层即时清理在途 pending）。 */
+    onDisconnected?: () => void;
     /** 连接永久停止（1002/1008/hello_ack 拒绝）；用户 stop() 不触发。 */
     onEnded: (reason: ConnectionEndedReason) => void;
     /** 日志回调（缺省静默）。 */
@@ -167,6 +171,7 @@ export class KurobridgeConnection {
     private pendingHelloId: string | null = null;
     private helloTimer: ReturnType<typeof setTimeout> | null = null;
     private pingTimer: ReturnType<typeof setInterval> | null = null;
+    private pongTimer: ReturnType<typeof setTimeout> | null = null;
     private retryTimer: ReturnType<typeof setTimeout> | null = null;
     /** 连续失败计数（established 成功后清零）。 */
     private attempt = 0;
@@ -223,13 +228,25 @@ export class KurobridgeConnection {
             return;
         }
         this.state = "connecting";
-        const ws = new WebSocket(this.opts.url, WS_SUBPROTOCOL);
+        let ws: WebSocket;
+        try {
+            ws = new WebSocket(this.opts.url, WS_SUBPROTOCOL);
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            this.log("error", "WebSocket 地址非法，停止连接", { url: this.opts.url, err: detail });
+            this.reject(`invalid url: ${detail}`);
+            return;
+        }
         this.ws = ws;
         ws.on("open", () => {
             this.onOpen();
         });
-        ws.on("message", (data: unknown) => {
-            this.onText(String(data));
+        ws.on("message", (data: RawData, isBinary: boolean) => {
+            if (isBinary) {
+                this.log("warn", "收到二进制帧，忽略");
+                return;
+            }
+            this.onText(rawDataToString(data));
         });
         ws.on("close", (code: number, reason: Buffer) => {
             this.onClose(code, reason.toString());
@@ -283,8 +300,15 @@ export class KurobridgeConnection {
             this.handleHelloAck(json);
             return;
         }
+        if (this.state !== "established") {
+            this.log("warn", "握手完成前收到非 hello_ack 帧，忽略", { type, state: this.state });
+            return;
+        }
         const msg = this.parseServerFrame(type, json);
         if (msg !== null) {
+            if (msg.type === "pong") {
+                this.clearPongTimer();
+            }
             this.opts.onFrame(msg);
         }
     }
@@ -319,6 +343,10 @@ export class KurobridgeConnection {
 
     /** hello_ack 处理：ok → 建立；ok:false → 永久停止（版本/鉴权问题不可自愈）。 */
     private handleHelloAck(json: unknown): void {
+        if (this.state !== "establishing") {
+            this.log("warn", "非握手阶段收到 hello_ack，忽略", { state: this.state });
+            return;
+        }
         const parsed = helloAckFrame.safeParse(json);
         if (!parsed.success) {
             this.log("warn", "已知帧 body 校验失败，丢弃", { type: "hello_ack" });
@@ -356,7 +384,7 @@ export class KurobridgeConnection {
         this.opts.onEstablished(ack);
     }
 
-    /** 应用层心跳：每 pingIntervalMs 发 ping 帧（服务端任何入帧重置 30s 空闲计时）。 */
+    /** 应用层心跳：每 pingIntervalMs 发 ping 帧，并武装 pong 超时检测半开连接。 */
     private startPing(): void {
         this.stopPing();
         if (this.opts.pingIntervalMs <= 0) {
@@ -364,9 +392,31 @@ export class KurobridgeConnection {
         }
         this.pingTimer = setInterval(() => {
             if (this.state === "established") {
-                this.send({ type: "ping", id: randomUUID(), body: { timestamp: Date.now() } });
+                const sent = this.send({
+                    type: "ping",
+                    id: randomUUID(),
+                    body: { timestamp: Date.now() },
+                });
+                if (sent && this.pongTimer === null) {
+                    const timeoutMs =
+                        this.opts.pongTimeoutMs ?? Math.max(this.opts.pingIntervalMs * 2, 5000);
+                    this.pongTimer = setTimeout(() => {
+                        this.pongTimer = null;
+                        if (this.state === "established") {
+                            this.log("warn", "心跳 pong 超时，判定半开连接并重连");
+                            this.ws?.terminate();
+                        }
+                    }, timeoutMs);
+                }
             }
         }, this.opts.pingIntervalMs);
+    }
+
+    private clearPongTimer(): void {
+        if (this.pongTimer !== null) {
+            clearTimeout(this.pongTimer);
+            this.pongTimer = null;
+        }
     }
 
     private stopPing(): void {
@@ -374,6 +424,7 @@ export class KurobridgeConnection {
             clearInterval(this.pingTimer);
             this.pingTimer = null;
         }
+        this.clearPongTimer();
     }
 
     private clearTimers(): void {
@@ -413,6 +464,9 @@ export class KurobridgeConnection {
         this.stopPing();
         const wasEstablished = this.state === "established";
         this.ws = null;
+        if (wasEstablished) {
+            this.opts.onDisconnected?.();
+        }
         if (this.userStopped || this.rejected) {
             this.state = "stopped";
             return;
@@ -464,4 +518,15 @@ function headerId(json: unknown): string | undefined {
     }
     const id = (header as { id?: unknown }).id;
     return typeof id === "string" ? id : undefined;
+}
+
+/** 将 ws RawData（Buffer / ArrayBuffer / Buffer[]）安全转为 UTF-8 字符串。 */
+function rawDataToString(data: RawData): string {
+    if (Buffer.isBuffer(data)) {
+        return data.toString("utf8");
+    }
+    if (Array.isArray(data)) {
+        return Buffer.concat(data).toString("utf8");
+    }
+    return Buffer.from(data).toString("utf8");
 }

@@ -17,6 +17,9 @@ import { DEFAULT_MAX_MESSAGE_LENGTH, DEFAULT_TEMPLATES } from "./translate.js";
 
 export const name = "kurobridge";
 
+/** Universal.Status.ONLINE（const enum 在 verbatimModuleSyntax 下不可直接访问，取其数值 1）。 */
+const BOT_STATUS_ONLINE = 1;
+
 /**
  * 依赖注入声明：广播（游戏事件 → 平台）经 broadcastDatabase 走频道表，需要 database
  * 服务；optional——无数据库的部署仍可跑平台 → 游戏方向（广播侧跳过并打日志）。
@@ -63,6 +66,7 @@ export const Config: Schema<Config> = Schema.object({
         .default("/")
         .description("命令前缀（前缀开头 → 游戏命令，不再作为聊天发送）"),
     pingIntervalMs: Schema.number()
+        .min(0)
         .default(15000)
         .role("ms")
         .description("应用层心跳间隔（服务端空闲阈值 30s，须显著小于）"),
@@ -82,6 +86,7 @@ export const Config: Schema<Config> = Schema.object({
         .default(true)
         .description("剥离 § 色码（多数聊天端显示为乱码）"),
     maxMessageLength: Schema.number()
+        .min(1)
         .default(DEFAULT_MAX_MESSAGE_LENGTH)
         .description("出站文本长度上限（超长截断）"),
 });
@@ -128,6 +133,7 @@ export function apply(ctx: Context, config: Config): void {
         hello.client = client;
     }
 
+    let warnedNoDatabase = false;
     const adapter = new KurobridgeAdapter({
         url: config.url,
         hello,
@@ -161,7 +167,12 @@ export function apply(ctx: Context, config: Config): void {
                 const targets = [
                     ...new Set(
                         ctx.bots
-                            .filter((bot) => bot.platform !== undefined && bot.platform !== "")
+                            .filter(
+                                (bot) =>
+                                    bot.status === BOT_STATUS_ONLINE &&
+                                    bot.platform !== undefined &&
+                                    bot.platform !== "",
+                            )
                             .map((bot) => `${bot.platform}:${channel}`),
                     ),
                 ];
@@ -170,7 +181,12 @@ export function apply(ctx: Context, config: Config): void {
                 }
                 const database = ctx.database as unknown;
                 if (database === undefined || database === null) {
-                    logger.warn("无数据库服务，跳过游戏事件广播（如需双向互通请启用数据库插件）");
+                    if (!warnedNoDatabase) {
+                        warnedNoDatabase = true;
+                        logger.warn(
+                            "无数据库服务，跳过游戏事件广播（如需双向互通请启用数据库插件）",
+                        );
+                    }
                     return;
                 }
                 void ctx.broadcast(targets, rendered).catch((err) => {

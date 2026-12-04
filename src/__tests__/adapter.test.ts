@@ -32,6 +32,8 @@ function makeAdapter(
     url: string,
     overrides?: {
         commandPrefix?: string;
+        commandTimeoutMs?: number;
+        queryTimeoutMs?: number;
         render?: Partial<RenderOptions>;
     },
 ): {
@@ -64,6 +66,12 @@ function makeAdapter(
         commandPrefix: overrides?.commandPrefix ?? "/",
         render,
         ...FAST,
+        ...(overrides?.commandTimeoutMs === undefined
+            ? {}
+            : { commandTimeoutMs: overrides.commandTimeoutMs }),
+        ...(overrides?.queryTimeoutMs === undefined
+            ? {}
+            : { queryTimeoutMs: overrides.queryTimeoutMs }),
         callbacks: {
             onLog: (_level, msg) => logs.push(msg),
             onGameEvent: (type, rendered, channel) => events.push({ type, rendered, channel }),
@@ -281,7 +289,7 @@ describe("服务端事件 → 模板渲染广播", () => {
         expect(events.find((e) => e.type === "death")?.rendered).toBe("Steve 死亡了");
         expect(
             events.filter((e) => e.type === "chat" && e.rendered.includes("x"))[0]?.rendered,
-        ).toBe(`[P] ${"x".repeat(16)}…(截断)`);
+        ).toBe(`[P] ${"x".repeat(11)}…(截断)`);
         adapter.stop();
     });
 
@@ -324,5 +332,62 @@ describe("绑定集热更与查询", () => {
         expect(result).toMatchObject({ ok: true, data: ["967493177"] });
         adapter.stop();
         await expect(adapter.query("bindings")).rejects.toThrow("未建立连接");
+    });
+
+    it("commandPending 超时清理：超时后迟到的 command_result 被丢弃", async () => {
+        const s = await server();
+        s.frames.length = 0;
+        autoAck(s, ["1"]);
+        const { adapter, events } = makeAdapter(`ws://127.0.0.1:${s.port}`, {
+            commandTimeoutMs: 40,
+        });
+        adapter.start();
+        const conn = await s.nextConnection();
+        await waitFor(() => (adapter.getBindings().length > 0 ? true : null));
+        expect(adapter.forwardCommand("1", "u1", "list")).toBe(true);
+        const cmd = await waitFor(() => s.frames.find((f) => f.header.type === "command") ?? null);
+        // 等 commandPending 超时（40ms）后服务端再回 command_result
+        await new Promise((r) => setTimeout(r, 80));
+        if (cmd.header.id !== undefined) {
+            s.send(conn, {
+                type: "command_result",
+                id: cmd.header.id,
+                body: { ok: true, output: ["late"] },
+            });
+        }
+        await new Promise((r) => setTimeout(r, 40));
+        expect(events.filter((e) => e.type === "command_result")).toHaveLength(0);
+        adapter.stop();
+    });
+
+    it("断线重连时立即 reject 在途 queryPending 并清理 commandPending", async () => {
+        const s = await server();
+        s.frames.length = 0;
+        autoAck(s, ["1"]);
+        const { adapter, events } = makeAdapter(`ws://127.0.0.1:${s.port}`, {
+            queryTimeoutMs: 5000,
+        });
+        adapter.start();
+        const conn0 = await s.nextConnection();
+        await waitFor(() => (adapter.getBindings().length > 0 ? true : null));
+        // 服务端不回包，先发 query 与 command
+        const queryPromise = adapter.query("status");
+        expect(adapter.forwardCommand("1", "u1", "list")).toBe(true);
+        const cmd = await waitFor(() => s.frames.find((f) => f.header.type === "command") ?? null);
+        // 服务端断开连接 → queryPromise 应立即 reject（而非等 5s 超时）
+        s.close(conn0, 1001, "drop");
+        await expect(queryPromise).rejects.toThrow("连接已断开");
+        // 等重连完成后，旧连接的 command_result 即使到达也应已被清理
+        const conn1 = await s.nextConnection();
+        if (cmd.header.id !== undefined) {
+            s.send(conn1, {
+                type: "command_result",
+                id: cmd.header.id,
+                body: { ok: true, output: ["stale"] },
+            });
+        }
+        await new Promise((r) => setTimeout(r, 40));
+        expect(events.filter((e) => e.type === "command_result")).toHaveLength(0);
+        adapter.stop();
     });
 });

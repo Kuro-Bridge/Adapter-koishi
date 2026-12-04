@@ -13,7 +13,7 @@
   &emsp;
   <img src="https://img.shields.io/badge/角色-WS%20客户端-3E7C7C?style=flat" alt="角色：WS 客户端">
   &emsp;
-  <img src="https://img.shields.io/badge/协议-kurobridge--ws%200.4.0-4C71A3?style=flat" alt="协议：kurobridge-ws 0.4.0">
+  <img src="https://img.shields.io/badge/协议-kurobridge--ws%200.4.1-4C71A3?style=flat" alt="协议：kurobridge-ws 0.4.1">
   &emsp;
   <img src="https://img.shields.io/badge/许可-MIT-6E7781?style=flat" alt="许可：MIT">
 </p>
@@ -36,8 +36,8 @@
 KuroBridge 生态（协议视角）
 │
 ├─ 协议契约 SSOT · KuroProtocol（独立仓）
-│    kurobridge-ws v0.4.0：zod schema + 对端规格书 + 16 份金样本
-│    本插件经 npm 依赖 @kuro-bridge/protocol ^0.4.0 消费
+│    kurobridge-ws v0.4.1：zod schema + 对端规格书 + 16 份金样本
+│    本插件经 npm 依赖 @kuro-bridge/protocol ^0.4.1 消费
 │
 ├─ MC 侧 · WS 服务端（对端主动连入，服务端不回连）
 │    ├─ KuroAdapter · 全量线：Paper JAR + 内嵌 Node 业务核心
@@ -126,19 +126,19 @@ bun install         # 先在宿主工作区根目录执行一次（workspace 成
 bun run check       # 门禁：biome check + tsc --noEmit
 bun run test        # vitest：协议 golden + 连接 / 翻译 / 适配 / 装配（90 用例）
 bun run build       # tsdown → lib/index.cjs（CJS，Koishi loader 用 require 加载）
-bun run release     # changeset version → tsdown → npm publish
+bun run release     # changeset version → 全量门禁 → 发布件终验（发版走 GitHub OIDC 流水线，禁止本地 npm publish）
 ```
 
 - **Changesets**：每次用户可见改动随提交写 `.changeset/` 条目（0.x：破坏 → minor，修复 → patch）。
 - **exports 三态**：`types` → `lib/index.d.ts`；`development` → `src/index.ts`；`default` → `lib/index.cjs`。开发态直读 TS，发布件走 CJS。
-- **协议依赖**：`@kuro-bridge/protocol ^0.4.0` 是真实运行时依赖（0.4.0 起 exports 含 `require`，CJS 产物可直接解析）；本仓 golden 测试锁定发布件线格式，上游协议漂移立即红。
+- **协议依赖**：`@kuro-bridge/protocol ^0.4.1` 是真实运行时依赖（0.4.0 起 exports 含 `require`，CJS 产物可直接解析）；本仓 golden 测试锁定发布件线格式，上游协议漂移立即红。
 - 约定详见 [AGENTS.md](AGENTS.md)；模块机制与开发文档见 [docs/README.md](docs/README.md)，变更明细见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
 ## English
 
-`koishi-plugin-kurobridge` is the official Koishi v4 peer of the KuroBridge ecosystem: a WebSocket **client** that connects into a Minecraft-side KuroBridge server (`kurobridge-ws.v1`) and bridges chat platforms attached to Koishi with the game — group chat ↔ in-game chat, group commands → server commands, and join / leave / death / status broadcasts back to groups. Protocol frames come from `@kuro-bridge/protocol` (v0.4.0); connection semantics follow the [peer guide](https://github.com/Kuro-Bridge/KuroProtocol/blob/main/docs/peer-guide.md).
+`koishi-plugin-kurobridge` is the official Koishi v4 peer of the KuroBridge ecosystem: a WebSocket **client** that connects into a Minecraft-side KuroBridge server (`kurobridge-ws.v1`) and bridges chat platforms attached to Koishi with the game — group chat ↔ in-game chat, group commands → server commands, and join / leave / death / status broadcasts back to groups. Protocol frames come from `@kuro-bridge/protocol` (v0.4.1); connection semantics follow the [peer guide](https://github.com/Kuro-Bridge/KuroProtocol/blob/main/docs/peer-guide.md).
 
 ```bash
 npm i koishi-plugin-kurobridge

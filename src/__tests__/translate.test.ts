@@ -180,11 +180,32 @@ describe("renderGameEvent（MC → 平台模板渲染）", () => {
         expect(renderGameEvent("chat", { player: "S", content: "§c红" }, o)).toBe("[S] §c红");
     });
 
-    it("超长截断：超限丢弃 + …(截断) 后缀", () => {
+    it("超长截断：含 …(截断) 后缀总长不超过 maxLength", () => {
         const o = opts({ maxMessageLength: 10 });
-        // "[P] " 占 4 个 UTF-16 码元，slice(0,10) 共保留 6 个 a
+        // "[P] " 占 4 + "a" 占 1 + "…(截断)" 占 5 = 10
         expect(renderGameEvent("chat", { player: "P", content: "a".repeat(20) }, o)).toBe(
-            `[P] ${"a".repeat(6)}…(截断)`,
+            "[P] a…(截断)",
+        );
+    });
+
+    it("truncateText 边界：maxLength <= 0、极小上限与代理对（emoji）不劈断", () => {
+        expect(truncateText("hello", 0)).toBe("");
+        expect(truncateText("hello", -5)).toBe("");
+        expect(truncateText("hello world", 3)).toBe("…(截");
+        expect(truncateText("hello world", 5)).toBe("…(截断)");
+        // "a😀b" UTF-16 索引：a(0) high(1) low(2) b(3)；maxLength=7 → budget=2 会落在代理对中间，应退回 1
+        expect(truncateText("a😀b😀cd", 7)).toBe("a…(截断)");
+        expect(truncateText("😀😀😀😀", 6)).toBe("…(截断)");
+    });
+
+    it("renderTemplate 单次替换：变量值含 {content}/{message} 不被二次替换", () => {
+        const o = opts({ chatTemplate: "[{player}] {content}" });
+        expect(renderGameEvent("chat", { player: "{content}", content: "secret" }, o)).toBe(
+            "[{content}] secret",
+        );
+        const d = opts({ deathTemplate: "{player} {message}" });
+        expect(renderGameEvent("death", { player: "{message}", message: "fell" }, d)).toBe(
+            "{message} fell",
         );
     });
 
@@ -225,7 +246,7 @@ describe("renderCommandResult（命令结果三态）", () => {
         const long = ["x".repeat(30)];
         expect(
             renderCommandResult({ ok: true, output: long }, opts({ maxMessageLength: 10 })),
-        ).toBe(`${"x".repeat(10)}…(截断)`);
+        ).toBe(`${"x".repeat(5)}…(截断)`);
         expect(renderCommandResult({ ok: true, output: ["§a绿"] }, opts())).toBe("绿");
     });
 });

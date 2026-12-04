@@ -57,6 +57,8 @@ export interface KurobridgeAdapterOptions {
     retryJitter: number;
     /** query 请求超时毫秒（服务端 IPC 超时 10s，对齐）。 */
     queryTimeoutMs: number;
+    /** command 请求超时毫秒（缺省复用 queryTimeoutMs）。 */
+    commandTimeoutMs?: number;
     callbacks: AdapterCallbacks;
 }
 
@@ -69,8 +71,11 @@ export class KurobridgeAdapter {
     private readonly connection: KurobridgeConnection;
     /** 当前绑定频道集（服务端 SSOT 的本地镜像）。 */
     private bindings: ReadonlySet<string> = new Set();
-    /** 命令 pending：请求 UUID → 来源频道（command_result 回执路由）。 */
-    private readonly commandPending = new Map<string, string>();
+    /** 命令 pending：请求 UUID → 来源频道 + 超时定时器（command_result 回执路由）。 */
+    private readonly commandPending = new Map<
+        string,
+        { channel: string; timer: ReturnType<typeof setTimeout> }
+    >();
     /** 查询 pending：请求 UUID → resolve/reject + 超时定时器。 */
     private readonly queryPending = new Map<
         string,
@@ -94,6 +99,7 @@ export class KurobridgeAdapter {
             onLog: (level, msg, extra) => opts.callbacks.onLog(level, msg, extra),
             onEstablished: (ack) => this.handleEstablished(ack.channelBindings),
             onFrame: (msg) => this.handleFrame(msg),
+            onDisconnected: () => this.failAllPending("连接已断开"),
             onEnded: (reason) =>
                 opts.callbacks.onLog(
                     "error",
@@ -153,7 +159,7 @@ export class KurobridgeAdapter {
         return this.sendChat(channel, sender, content);
     }
 
-    /** 群指令 → 游戏命令（pending 登记 + command 帧；不做绑定过滤）。 */
+    /** 群指令 → 游戏命令（pending 登记 + 超时清理 + command 帧；不做绑定过滤）。 */
     forwardCommand(channel: string, userId: string, command: string): boolean {
         if (command === "") {
             return false;
@@ -167,7 +173,12 @@ export class KurobridgeAdapter {
         if (!sent) {
             return false;
         }
-        this.commandPending.set(id, channel);
+        const timeoutMs = this.opts.commandTimeoutMs ?? this.opts.queryTimeoutMs;
+        const timer = setTimeout(() => {
+            this.commandPending.delete(id);
+            this.opts.callbacks.onLog("debug", "command 请求超时，清理 pending", { id, channel });
+        }, timeoutMs);
+        this.commandPending.set(id, { channel, timer });
         return true;
     }
 
@@ -270,13 +281,18 @@ export class KurobridgeAdapter {
 
     /** 命令回执：pending 路由到来源频道，渲染后经 onGameEvent 广播。 */
     private handleCommandResult(id: string, body: CommandResultBody): void {
-        const channel = this.commandPending.get(id);
+        const pending = this.commandPending.get(id);
         this.commandPending.delete(id);
-        if (channel === undefined) {
+        if (pending === undefined) {
             this.opts.callbacks.onLog("debug", "command_result 无对应 pending，丢弃", { id });
             return;
         }
-        this.emitGameEvent("command_result", renderCommandResult(body, this.opts.render), channel);
+        clearTimeout(pending.timer);
+        this.emitGameEvent(
+            "command_result",
+            renderCommandResult(body, this.opts.render),
+            pending.channel,
+        );
     }
 
     /** 查询回执：resolve 对应 promise。 */
@@ -291,13 +307,16 @@ export class KurobridgeAdapter {
         pending.resolve(body);
     }
 
-    /** 停止时清理 pending（查询统一 reject，命令回执丢弃；避免悬挂 promise/定时器）。 */
+    /** 停止或断线时清理 pending（查询统一 reject，命令清理定时器并丢弃；避免悬挂 promise/定时器）。 */
     private failAllPending(reason: string): void {
         for (const [id, pending] of this.queryPending.entries()) {
             clearTimeout(pending.timer);
             pending.reject(new Error(reason));
             this.queryPending.delete(id);
         }
-        this.commandPending.clear();
+        for (const [id, pending] of this.commandPending.entries()) {
+            clearTimeout(pending.timer);
+            this.commandPending.delete(id);
+        }
     }
 }
